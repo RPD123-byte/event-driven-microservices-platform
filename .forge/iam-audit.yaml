@@ -1,0 +1,206 @@
+goal:
+  Comprehensive AWS IAM audit to analyze users, roles, policies, permissions,
+  and identify security findings
+steps:
+  - name: Initialize audit environment
+    prompt: Set up the audit environment and validate AWS connectivity
+    tools:
+      - type: integration
+        method: aws.iam.GetAccountAuthorizationDetails
+        parameters:
+          MaxItems: 1
+    outputs:
+      - name: aws_account_id
+        description: Extract the AWS account ID from the first ARN in the response
+      - name: audit_timestamp
+        description: Generate current timestamp in ISO format for the audit
+      - name: audit_session_id
+        description:
+          Generate a unique identifier for this audit session using timestamp
+          and random numbers
+  - name: Collect all IAM users
+    prompt: Retrieve comprehensive information about all IAM users in the account
+    tools:
+      - type: integration
+        method: aws.iam.GetAccountAuthorizationDetails
+        parameters:
+          Filter:
+            - User
+          MaxItems: 1000
+    outputs:
+      - name: total_users
+        description: Count the total number of IAM users found
+      - name: users_with_console_access
+        description: Count users that have console access (password last used is not null)
+      - name: users_with_mfa
+        description:
+          Count users that have MFA devices configured (check for MFA serial
+          numbers in user details)
+      - name: inactive_users
+        description:
+          Identify users who haven't used their password in the last 90 days
+          or have never used it
+  - name: Collect all IAM roles
+    prompt: Retrieve comprehensive information about all IAM roles in the account
+    tools:
+      - type: integration
+        method: aws.iam.GetAccountAuthorizationDetails
+        parameters:
+          Filter:
+            - Role
+          MaxItems: 1000
+    outputs:
+      - name: total_roles
+        description: Count the total number of IAM roles found
+      - name: service_roles
+        description: Count roles that have service principals in their trust policy
+      - name: cross_account_roles
+        description:
+          Count roles that allow cross-account access (have external account
+          principals)
+      - name: unused_roles
+        description: Count roles that have never been used (RoleLastUsed is null)
+      - name: recently_used_roles
+        description: Count roles used in the last 30 days
+  - name: Collect all IAM groups
+    prompt: Retrieve comprehensive information about all IAM groups in the account
+    tools:
+      - type: integration
+        method: aws.iam.GetAccountAuthorizationDetails
+        parameters:
+          Filter:
+            - Group
+          MaxItems: 1000
+    outputs:
+      - name: total_groups
+        description: Count the total number of IAM groups found
+      - name: groups_with_members
+        description: Count groups that have at least one member
+      - name: empty_groups
+        description: Count groups that have no members
+  - name: Collect all managed policies
+    prompt:
+      Retrieve comprehensive information about all managed policies (both AWS
+      and customer managed)
+    tools:
+      - type: integration
+        method: aws.iam.GetAccountAuthorizationDetails
+        parameters:
+          Filter:
+            - LocalManagedPolicy
+            - AWSManagedPolicy
+          MaxItems: 1000
+    outputs:
+      - name: total_customer_policies
+        description: Count customer-managed policies (ARNs containing the account ID)
+      - name: total_aws_policies
+        description: Count AWS-managed policies (ARNs containing 'aws:policy/')
+      - name: unused_customer_policies
+        description: Count customer-managed policies with AttachmentCount of 0
+      - name: overly_permissive_policies
+        description:
+          Count policies that contain wildcards in actions or resources (check
+          policy documents for '*')
+  - name: Analyze role trust relationships
+    prompt: Examine trust policies of all roles to identify security concerns
+    tools:
+      - type: integration
+        method: aws.iam.ListRoles
+        parameters:
+          MaxItems: 1000
+    outputs:
+      - name: roles_with_wildcard_principals
+        description: Count roles that allow any principal ('*') to assume them
+      - name: roles_with_external_id
+        description: Count roles that require ExternalId in their trust policy
+      - name: roles_without_mfa_requirement
+        description: Count roles that don't require MFA for assumption
+      - name: suspicious_trust_policies
+        description: Identify roles with overly permissive or unusual trust relationships
+  - name: Check for root account activity
+    prompt: Analyze root account usage patterns and security status
+    tools:
+      - type: integration
+        method: aws.iam.GenerateServiceLastAccessedDetails
+        parameters:
+          Arn: arn:aws:iam::FG.aws_account_id:root
+    outputs:
+      - name: root_analysis_job_id
+        description: Store the job ID for checking root account service access later
+      - name: root_security_status
+        description: Note that root account analysis has been initiated
+  - name: Identify users with administrative privileges
+    prompt: Find users and roles with admin-level permissions
+    tools:
+      - type: integration
+        method: aws.iam.ListPolicies
+        parameters:
+          Scope: All
+          MaxItems: 1000
+    outputs:
+      - name: admin_users_count
+        description: Count users with AdministratorAccess or equivalent permissions
+      - name: admin_roles_count
+        description: Count roles with AdministratorAccess or equivalent permissions
+      - name: custom_admin_policies
+        description: Count custom policies that grant administrative access
+  - name: Analyze permission boundaries
+    prompt: Check for use of IAM permission boundaries across the account
+    tools:
+      - type: integration
+        method: aws.iam.ListPolicies
+        parameters:
+          PolicyUsageFilter: PermissionsBoundary
+          MaxItems: 1000
+    outputs:
+      - name: permission_boundaries_used
+        description: Count how many permission boundary policies exist
+      - name: entities_with_boundaries
+        description: Count users and roles that have permission boundaries applied
+  - name: Generate comprehensive security findings
+    prompt:
+      "Analyze all collected data and generate security findings and recommendations.\n\
+      \nBased on the audit data collected:\n- Total Users: FG.total_users\n- Total Roles:\
+      \ FG.total_roles  \n- Total Groups: FG.total_groups\n- Inactive Users: FG.inactive_users\n\
+      - Unused Roles: FG.unused_roles\n- Admin Users: FG.admin_users_count\n- Overly\
+      \ Permissive Policies: FG.overly_permissive_policies\n\nProvide detailed analysis\
+      \ including:\n1. Critical security findings that need immediate attention\n2.\
+      \ Medium priority recommendations for security improvement\n3. Best practice suggestions\
+      \ for IAM hygiene\n4. Specific remediation steps for each finding\n5. Summary\
+      \ of account security posture\n"
+    outputs:
+      - name: critical_findings_count
+        description: Count the number of critical security findings identified
+      - name: medium_findings_count
+        description: Count the number of medium priority findings identified
+      - name: security_score
+        description: Calculate an overall security score (1-100) based on findings
+      - name: remediation_priority
+        description: List the top 3 most important items to remediate first
+  - name: Create audit report summary
+    prompt:
+      "Generate a comprehensive IAM audit report summary for AWS account FG.aws_account_id.\n\
+      \nInclude the following sections:\n1. Executive Summary with security score (FG.security_score/100)\n\
+      2. Account Overview (users, roles, groups, policies counts)\n3. Critical Findings\
+      \ (FG.critical_findings_count total)\n4. Medium Priority Findings (FG.medium_findings_count\
+      \ total) \n5. Remediation Roadmap with top priorities\n6. Compliance Status against\
+      \ AWS security best practices\n7. Next Steps and Recommendations\n\nFormat as\
+      \ a professional audit report suitable for security teams and management.\n"
+    outputs:
+      - name: report_file_path
+        description: Save the complete audit report to ~/iam-audit-report-FG.audit_session_id.md
+      - name: executive_summary
+        description: Extract key findings for executive summary
+      - name: audit_completion_time
+        description: Record when the audit was completed
+triggers:
+  - provider: github
+    config:
+      events:
+        - pull_request
+      owner: a37ai
+      repo: event-driven-microservices-platform
+generate_pr: false
+clone_codebase: false
+read_only: true
+credential_set: Default
